@@ -21,10 +21,13 @@ entity spu_core is
         shadow_busy  : out std_logic;
         shadow_depth : out integer range 0 to SHADOW_DEPTH;
         cond_met_out : out std_logic;
+        sat_count    : out unsigned(DATA_W - 1 downto 0);
+        halted_out   : out std_logic;
         reg0_out     : out signed(DATA_W - 1 downto 0);
         reg1_out     : out signed(DATA_W - 1 downto 0);
         reg2_out     : out signed(DATA_W - 1 downto 0);
-        reg3_out     : out signed(DATA_W - 1 downto 0)
+        reg3_out     : out signed(DATA_W - 1 downto 0);
+        v0_lane0_out : out signed(DATA_W - 1 downto 0)
     );
 end entity spu_core;
 
@@ -38,12 +41,16 @@ architecture rtl of spu_core is
         S_EXEC,
         S_LOAD_REQ,
         S_LOAD_WAIT,
-        S_STORE_REQ
+        S_VLOAD_REQ,
+        S_VLOAD_WAIT,
+        S_STORE_REQ,
+        S_HALTED
     );
     signal state : state_t := S_FETCH_A_REQ;
 
-    -- Per-core architectural registers
+    -- Per-core architectural scalar & 4-lane SIMD registers
     signal regs : reg_array_t := (others => (others => '0'));
+    signal v0   : simd_vec_t  := (others => (others => '0'));
 
     -- Active super-instruction & PC
     signal active_inst : super_inst_t;
@@ -53,16 +60,19 @@ architecture rtl of spu_core is
     signal shadow_stack : shadow_stack_t;
     signal shadow_sp    : integer range 0 to SHADOW_DEPTH := 0;
 
+    -- Saturation counter for fixed-point simulation telemetry
+    signal sat_cnt : unsigned(DATA_W - 1 downto 0) := (others => '0');
+
     -- Deferred memory operation state for single-port unified cache
-    signal load_rd      : integer range 0 to REG_COUNT - 1 := 0;
-    signal load_addr    : std_logic_vector(ADDR_W - 1 downto 0) := (others => '0');
-    signal store_addr   : std_logic_vector(ADDR_W - 1 downto 0) := (others => '0');
-    signal store_data   : std_logic_vector(DATA_W - 1 downto 0) := (others => '0');
-    signal pending_load : std_logic := '0';
-    signal pending_store: std_logic := '0';
-    signal br_taken_lat : std_logic := '0';
-    signal br_tgt_lat   : unsigned(ADDR_W - 1 downto 0) := (others => '0');
-    signal ret_lat      : std_logic := '0';
+    signal load_rd       : integer range 0 to REG_COUNT - 1 := 0;
+    signal vload_base    : unsigned(ADDR_W - 1 downto 0) := (others => '0');
+    signal vload_idx     : integer range 0 to SIMD_LANES - 1 := 0;
+    signal store_addr    : std_logic_vector(ADDR_W - 1 downto 0) := (others => '0');
+    signal store_data    : std_logic_vector(DATA_W - 1 downto 0) := (others => '0');
+    signal pending_store : std_logic := '0';
+    signal br_taken_lat  : std_logic := '0';
+    signal br_tgt_lat    : unsigned(ADDR_W - 1 downto 0) := (others => '0');
+    signal ret_lat       : std_logic := '0';
 
     function cond_is_met(
         mode : std_logic_vector(1 downto 0);
@@ -82,10 +92,13 @@ begin
     pc_out       <= std_logic_vector(pc);
     shadow_busy  <= '1' when shadow_sp > 0 else '0';
     shadow_depth <= shadow_sp;
+    sat_count    <= sat_cnt;
+    halted_out   <= '1' when state = S_HALTED else '0';
     reg0_out     <= regs(0);
     reg1_out     <= regs(1);
     reg2_out     <= regs(2);
     reg3_out     <= regs(3);
+    v0_lane0_out <= v0(0);
 
     process (clk, rst_n)
         variable op_a, op_b       : std_logic_vector(3 downto 0);
@@ -93,10 +106,16 @@ begin
         variable rd_b, rs1_b, rs2_b : integer;
         variable imm_a, imm_b     : signed(DATA_W - 1 downto 0);
         variable regs_next        : reg_array_t;
+        variable v0_next          : simd_vec_t;
+        variable tmp_q, mac_q     : signed(DATA_W - 1 downto 0);
+        variable sat_any, sat_i   : boolean;
+        variable sat_hits         : natural;
         variable br_taken         : boolean;
         variable br_target        : unsigned(ADDR_W - 1 downto 0);
         variable ret_req          : boolean;
+        variable halt_req         : boolean;
         variable has_load         : boolean;
+        variable has_vload        : boolean;
         variable has_store        : boolean;
         variable met              : boolean;
     begin
@@ -104,12 +123,13 @@ begin
             state         <= S_FETCH_A_REQ;
             pc            <= (others => '0');
             regs          <= (others => (others => '0'));
+            v0            <= (others => (others => '0'));
             shadow_sp     <= 0;
+            sat_cnt       <= (others => '0');
             fetch_req     <= '0';
             pack_flush    <= '0';
             cache_we      <= '0';
             cond_met_out  <= '0';
-            pending_load  <= '0';
             pending_store <= '0';
             br_taken_lat  <= '0';
             ret_lat       <= '0';
@@ -125,7 +145,7 @@ begin
                     state      <= S_FETCH_A_WAIT;
 
                 when S_FETCH_A_WAIT =>
-                    fetch_req <= '1'; -- cache_rdata now holds mem[pc]
+                    fetch_req <= '1';
                     state     <= S_FETCH_B_REQ;
 
                 when S_FETCH_B_REQ =>
@@ -133,7 +153,7 @@ begin
                     state      <= S_FETCH_B_WAIT;
 
                 when S_FETCH_B_WAIT =>
-                    fetch_req <= '1'; -- cache_rdata now holds mem[pc+1]
+                    fetch_req <= '1';
                     state     <= S_WAIT_PACK;
 
                 when S_WAIT_PACK =>
@@ -144,10 +164,14 @@ begin
 
                 when S_EXEC =>
                     regs_next := regs;
+                    v0_next   := v0;
+                    sat_hits  := 0;
                     br_taken  := false;
                     br_target := (others => '0');
                     ret_req   := false;
+                    halt_req  := false;
                     has_load  := false;
+                    has_vload := false;
                     has_store := false;
 
                     op_a  := active_inst.macro_a(31 downto 28);
@@ -164,56 +188,132 @@ begin
 
                     -- Execute macro A
                     case op_a is
-                        when OP_ADD    => regs_next(rd_a) := regs_next(rs1_a) + regs_next(rs2_a);
-                        when OP_SUB    => regs_next(rd_a) := regs_next(rs1_a) - imm_a;
-                        when OP_LOADI  => regs_next(rd_a) := imm_a;
-                        when OP_LOAD   =>
-                            has_load  := true;
-                            load_rd   := rd_a;
-                            load_addr <= std_logic_vector(resize(unsigned(active_inst.macro_a(ADDR_W - 1 downto 0)), ADDR_W));
-                        when OP_STORE  =>
+                        when OP_ADD =>
+                            regs_next(rd_a) := sat_add_q(regs_next(rs1_a), regs_next(rs2_a), sat_any);
+                            if sat_any then sat_hits := sat_hits + 1; end if;
+                        when OP_SUB =>
+                            regs_next(rd_a) := sat_add_q(regs_next(rs1_a), -imm_a, sat_any);
+                            if sat_any then sat_hits := sat_hits + 1; end if;
+                        when OP_LOADI =>
+                            regs_next(rd_a) := imm_a;
+                        when OP_MUL_Q =>
+                            regs_next(rd_a) := mul_q16(regs_next(rs1_a), regs_next(rs2_a), sat_any);
+                            if sat_any then sat_hits := sat_hits + 1; end if;
+                        when OP_MAC_Q =>
+                            tmp_q := mul_q16(regs_next(rs1_a), regs_next(rs2_a), sat_any);
+                            if sat_any then sat_hits := sat_hits + 1; end if;
+                            mac_q := sat_add_q(regs_next(rd_a), tmp_q, sat_i);
+                            if sat_i then sat_hits := sat_hits + 1; end if;
+                            regs_next(rd_a) := mac_q;
+                        when OP_CLAMP_Q =>
+                            regs_next(rd_a) := clamp_q16_unit(regs_next(rs1_a), sat_any);
+                            if sat_any then sat_hits := sat_hits + 1; end if;
+                        when OP_LOAD =>
+                            has_load := true;
+                            load_rd  := rd_a;
+                            cache_addr <= std_logic_vector(resize(unsigned(active_inst.macro_a(ADDR_W - 1 downto 0)), ADDR_W));
+                        when OP_VLOAD =>
+                            has_vload  := true;
+                            vload_base := resize(unsigned(active_inst.macro_a(ADDR_W - 1 downto 0)), ADDR_W);
+                            vload_idx  := 0;
+                            cache_addr <= std_logic_vector(vload_base);
+                        when OP_STORE =>
                             has_store  := true;
                             store_addr <= std_logic_vector(resize(unsigned(active_inst.macro_a(ADDR_W - 1 downto 0)), ADDR_W));
                             store_data <= std_logic_vector(regs_next(rd_a));
+                        when OP_VMUL_Q =>
+                            for i in 0 to SIMD_LANES - 1 loop
+                                v0_next(i) := mul_q16(v0_next(i), regs_next(rs1_a), sat_any);
+                                if sat_any then sat_hits := sat_hits + 1; end if;
+                            end loop;
+                        when OP_VFMAC_Q =>
+                            for i in 0 to SIMD_LANES - 1 loop
+                                tmp_q := mul_q16(regs_next(rs1_a), regs_next(rs2_a), sat_any);
+                                if sat_any then sat_hits := sat_hits + 1; end if;
+                                v0_next(i) := sat_add_q(v0_next(i), tmp_q, sat_i);
+                                if sat_i then sat_hits := sat_hits + 1; end if;
+                            end loop;
                         when OP_BRANCH =>
                             br_taken  := true;
                             br_target := resize(unsigned(active_inst.macro_a(ADDR_W - 1 downto 0)), ADDR_W);
-                        when OP_RET    =>
+                        when OP_RET =>
                             ret_req := true;
-                        when others    => null;
+                        when OP_HALT =>
+                            halt_req := true;
+                        when others => null;
                     end case;
 
                     -- Execute macro B
                     case op_b is
-                        when OP_ADD    => regs_next(rd_b) := regs_next(rs1_b) + regs_next(rs2_b);
-                        when OP_SUB    => regs_next(rd_b) := regs_next(rs1_b) - imm_b;
-                        when OP_LOADI  => regs_next(rd_b) := imm_b;
-                        when OP_LOAD   =>
-                            has_load  := true;
-                            load_rd   := rd_b;
-                            load_addr <= std_logic_vector(resize(unsigned(active_inst.macro_b(ADDR_W - 1 downto 0)), ADDR_W));
-                        when OP_STORE  =>
+                        when OP_ADD =>
+                            regs_next(rd_b) := sat_add_q(regs_next(rs1_b), regs_next(rs2_b), sat_any);
+                            if sat_any then sat_hits := sat_hits + 1; end if;
+                        when OP_SUB =>
+                            regs_next(rd_b) := sat_add_q(regs_next(rs1_b), -imm_b, sat_any);
+                            if sat_any then sat_hits := sat_hits + 1; end if;
+                        when OP_LOADI =>
+                            regs_next(rd_b) := imm_b;
+                        when OP_MUL_Q =>
+                            regs_next(rd_b) := mul_q16(regs_next(rs1_b), regs_next(rs2_b), sat_any);
+                            if sat_any then sat_hits := sat_hits + 1; end if;
+                        when OP_MAC_Q =>
+                            tmp_q := mul_q16(regs_next(rs1_b), regs_next(rs2_b), sat_any);
+                            if sat_any then sat_hits := sat_hits + 1; end if;
+                            mac_q := sat_add_q(regs_next(rd_b), tmp_q, sat_i);
+                            if sat_i then sat_hits := sat_hits + 1; end if;
+                            regs_next(rd_b) := mac_q;
+                        when OP_CLAMP_Q =>
+                            regs_next(rd_b) := clamp_q16_unit(regs_next(rs1_b), sat_any);
+                            if sat_any then sat_hits := sat_hits + 1; end if;
+                        when OP_LOAD =>
+                            has_load := true;
+                            load_rd  := rd_b;
+                            cache_addr <= std_logic_vector(resize(unsigned(active_inst.macro_b(ADDR_W - 1 downto 0)), ADDR_W));
+                        when OP_VLOAD =>
+                            has_vload  := true;
+                            vload_base := resize(unsigned(active_inst.macro_b(ADDR_W - 1 downto 0)), ADDR_W);
+                            vload_idx  := 0;
+                            cache_addr <= std_logic_vector(vload_base);
+                        when OP_STORE =>
                             has_store  := true;
                             store_addr <= std_logic_vector(resize(unsigned(active_inst.macro_b(ADDR_W - 1 downto 0)), ADDR_W));
                             store_data <= std_logic_vector(regs_next(rd_b));
+                        when OP_VMUL_Q =>
+                            for i in 0 to SIMD_LANES - 1 loop
+                                v0_next(i) := mul_q16(v0_next(i), regs_next(rs1_b), sat_any);
+                                if sat_any then sat_hits := sat_hits + 1; end if;
+                            end loop;
+                        when OP_VFMAC_Q =>
+                            for i in 0 to SIMD_LANES - 1 loop
+                                tmp_q := mul_q16(regs_next(rs1_b), regs_next(rs2_b), sat_any);
+                                if sat_any then sat_hits := sat_hits + 1; end if;
+                                v0_next(i) := sat_add_q(v0_next(i), tmp_q, sat_i);
+                                if sat_i then sat_hits := sat_hits + 1; end if;
+                            end loop;
                         when OP_BRANCH =>
                             br_taken  := true;
                             br_target := resize(unsigned(active_inst.macro_b(ADDR_W - 1 downto 0)), ADDR_W);
-                        when OP_RET    =>
+                        when OP_RET =>
                             ret_req := true;
-                        when others    => null;
+                        when OP_HALT =>
+                            halt_req := true;
+                        when others => null;
                     end case;
 
-                    regs         <= regs_next;
-                    pending_load <= '1' when has_load else '0';
-                    pending_store<= '1' when has_store else '0';
-                    br_taken_lat <= '1' when br_taken else '0';
-                    br_tgt_lat   <= br_target;
-                    ret_lat      <= '1' when ret_req else '0';
+                    regs          <= regs_next;
+                    v0            <= v0_next;
+                    sat_cnt       <= sat_cnt + to_unsigned(sat_hits, DATA_W);
+                    pending_store <= '1' when has_store else '0';
+                    br_taken_lat  <= '1' when br_taken else '0';
+                    br_tgt_lat    <= br_target;
+                    ret_lat       <= '1' when ret_req else '0';
 
-                    if has_load then
-                        cache_addr <= load_addr;
-                        state      <= S_LOAD_REQ;
+                    if halt_req then
+                        state <= S_HALTED;
+                    elsif has_vload then
+                        state <= S_VLOAD_REQ;
+                    elsif has_load then
+                        state <= S_LOAD_REQ;
                     elsif has_store then
                         cache_addr  <= store_addr;
                         cache_wdata <= store_data;
@@ -265,27 +365,25 @@ begin
                         cache_we    <= '1';
                         state       <= S_STORE_REQ;
                     else
-                        met := cond_is_met(active_inst.cond_mode, signed(cache_rdata), active_inst.imm);
-                        if br_taken_lat = '1' then
-                            if shadow_sp < SHADOW_DEPTH then
-                                shadow_stack(shadow_sp).inst <= active_inst;
-                                shadow_stack(shadow_sp).pc   <= pc + 2;
-                                shadow_sp                    <= shadow_sp + 1;
-                            end if;
-                            pc         <= br_tgt_lat;
-                            pack_flush <= '1';
-                            state      <= S_FETCH_A_REQ;
-                        elsif not met then
-                            state <= S_EXEC;
-                        else
-                            cond_met_out <= '1';
-                            pc           <= pc + 2;
-                            state        <= S_FETCH_A_REQ;
-                        end if;
+                        pc    <= pc + 2;
+                        state <= S_FETCH_A_REQ;
+                    end if;
+
+                when S_VLOAD_REQ =>
+                    state <= S_VLOAD_WAIT;
+
+                when S_VLOAD_WAIT =>
+                    v0(vload_idx) <= signed(cache_rdata);
+                    if vload_idx < SIMD_LANES - 1 then
+                        vload_idx  <= vload_idx + 1;
+                        cache_addr <= std_logic_vector(vload_base + to_unsigned(vload_idx + 1, ADDR_W));
+                        state      <= S_VLOAD_REQ;
+                    else
+                        pc    <= pc + 2;
+                        state <= S_FETCH_A_REQ;
                     end if;
 
                 when S_STORE_REQ =>
-                    met := cond_is_met(active_inst.cond_mode, regs(to_integer(unsigned(active_inst.macro_a(25 downto 23)))), active_inst.imm);
                     if br_taken_lat = '1' then
                         if shadow_sp < SHADOW_DEPTH then
                             shadow_stack(shadow_sp).inst <= active_inst;
@@ -295,13 +393,13 @@ begin
                         pc         <= br_tgt_lat;
                         pack_flush <= '1';
                         state      <= S_FETCH_A_REQ;
-                    elsif not met then
-                        state <= S_EXEC;
                     else
-                        cond_met_out <= '1';
-                        pc           <= pc + 2;
-                        state        <= S_FETCH_A_REQ;
+                        pc    <= pc + 2;
+                        state <= S_FETCH_A_REQ;
                     end if;
+
+                when S_HALTED =>
+                    null;
             end case;
         end if;
     end process;

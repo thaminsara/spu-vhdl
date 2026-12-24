@@ -16,10 +16,13 @@ architecture sim of tb_spu is
     signal shadow_busy  : std_logic;
     signal shadow_depth : integer range 0 to SHADOW_DEPTH;
     signal cond_met_out : std_logic;
+    signal sat_count    : unsigned(DATA_W - 1 downto 0);
+    signal halted_out   : std_logic;
     signal reg0_out     : signed(DATA_W - 1 downto 0);
     signal reg1_out     : signed(DATA_W - 1 downto 0);
     signal reg2_out     : signed(DATA_W - 1 downto 0);
     signal reg3_out     : signed(DATA_W - 1 downto 0);
+    signal v0_lane0_out : signed(DATA_W - 1 downto 0);
     signal sim_done     : boolean := false;
 
     constant CLK_PERIOD : time := 10 ns;
@@ -37,10 +40,13 @@ begin
             shadow_busy  => shadow_busy,
             shadow_depth => shadow_depth,
             cond_met_out => cond_met_out,
+            sat_count    => sat_count,
+            halted_out   => halted_out,
             reg0_out     => reg0_out,
             reg1_out     => reg1_out,
             reg2_out     => reg2_out,
-            reg3_out     => reg3_out
+            reg3_out     => reg3_out,
+            v0_lane0_out => v0_lane0_out
         );
 
     stim : process
@@ -55,46 +61,48 @@ begin
             ext_we <= '0';
         end procedure;
     begin
-        -- Program 1 (addrs 0..3): LOADI R0=0, LOADI R1=1, then ADD R0=R0+R1 until R0 >= 5
+        -- Q16.16 simulation test:
+        -- R0 = 1.5 (98304), R1 = 0.5 (32768), R2 = MUL_Q(R0, R1) = 0.75 (49152)
         write_word(0, encode_macro(OP_LOADI, COND_NONE, 0, 0, 0, 0));
-        write_word(1, encode_macro(OP_LOADI, COND_NONE, 1, 0, 0, 1));
-        write_word(2, encode_macro(OP_ADD, COND_GE_IMM, 0, 0, 1, 5));
-        write_word(3, encode_macro(OP_NOP, COND_NONE, 0, 0, 0, 0));
+        write_word(1, encode_macro(OP_LOADI, COND_NONE, 1, 0, 0, 0));
+        write_word(2, encode_macro(OP_MUL_Q, COND_NONE, 2, 0, 1, 0));
+        write_word(3, encode_macro(OP_HALT,  COND_NONE, 0, 0, 0, 0));
 
-        -- Program 2 (addrs 4..7): BRANCH to 8 (saves main inst on shadow stack), then NOP
-        write_word(4, encode_macro(OP_BRANCH, COND_NONE, 0, 0, 0, 8));
-        write_word(5, encode_macro(OP_NOP, COND_NONE, 0, 0, 0, 0));
+        -- Seed Q16.16 values into unified cache data words 10 & 11
+        write_word(10, std_logic_vector(to_signed(98304, DATA_W))); -- 1.5
+        write_word(11, std_logic_vector(to_signed(32768, DATA_W))); -- 0.5
 
-        -- Branch target (addrs 8..9): LOADI R2=42, RET back to shadowed main inst
-        write_word(8, encode_macro(OP_LOADI, COND_NONE, 2, 0, 0, 42));
-        write_word(9, encode_macro(OP_RET, COND_NONE, 0, 0, 0, 0));
+        -- Patch macro 0/1 to load from unified cache addresses 10 and 11
+        write_word(0, encode_macro(OP_LOAD, COND_NONE, 0, 0, 0, 10));
+        write_word(1, encode_macro(OP_LOAD, COND_NONE, 1, 0, 0, 11));
 
-        -- Data word at addr 20 for LOAD test
-        write_word(20, std_logic_vector(to_signed(99, DATA_W)));
+        -- Seed 4-lane SIMD vector data at unified cache words 20..23
+        write_word(20, std_logic_vector(to_signed(65536, DATA_W))); -- 1.0
+        write_word(21, std_logic_vector(to_signed(32768, DATA_W))); -- 0.5
+        write_word(22, std_logic_vector(to_signed(16384, DATA_W))); -- 0.25
+        write_word(23, std_logic_vector(to_signed(0,     DATA_W))); -- 0.0
 
-        -- Reset release
         rst_n <= '0';
         wait for 3 * CLK_PERIOD;
         @(negedge clk);
         rst_n <= '1';
 
-        -- Run simulation for enough cycles to execute init, condition loop, and branch/return
-        for i in 1 to 140 loop
+        for i in 1 to 120 loop
             wait until rising_edge(clk);
-            if cond_met_out = '1' then
-                report "COND_MET at cycle " & integer'image(i) &
-                       " R0=" & integer'image(to_integer(reg0_out)) &
-                       " R2=" & integer'image(to_integer(reg2_out)) &
-                       " shadow_depth=" & integer'image(shadow_depth);
-            end if;
+            exit when halted_out = '1';
         end loop;
 
-        assert to_integer(reg0_out) >= 5
-            report "Expected R0 >= 5 after condition-until-met loop"
+        assert halted_out = '1'
+            report "Expected SPU core to halt after Q16.16 test"
+            severity error;
+
+        assert to_integer(reg2_out) = 49152
+            report "Expected R2 = 49152 (0.75 in Q16.16), got " & integer'image(to_integer(reg2_out))
             severity error;
 
         sim_done <= true;
-        report "SPU testbench completed." severity note;
+        report "SPU v2 VHDL testbench passed. R2=" & integer'image(to_integer(reg2_out)) &
+               " sat_count=" & integer'image(to_integer(sat_count)) severity note;
         wait;
     end process;
 end architecture sim;

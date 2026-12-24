@@ -16,10 +16,13 @@ entity spu_top is
         shadow_busy  : out std_logic;
         shadow_depth : out integer range 0 to SHADOW_DEPTH;
         cond_met_out : out std_logic;
+        sat_count    : out unsigned(DATA_W - 1 downto 0);
+        halted_out   : out std_logic;
         reg0_out     : out signed(DATA_W - 1 downto 0);
         reg1_out     : out signed(DATA_W - 1 downto 0);
         reg2_out     : out signed(DATA_W - 1 downto 0);
-        reg3_out     : out signed(DATA_W - 1 downto 0)
+        reg3_out     : out signed(DATA_W - 1 downto 0);
+        v0_lane0_out : out signed(DATA_W - 1 downto 0)
     );
 end entity spu_top;
 
@@ -81,9 +84,12 @@ begin
             shadow_busy  => shadow_busy,
             shadow_depth => shadow_depth,
             cond_met_out => cond_met_out,
+            sat_count    => sat_count,
+            halted_out   => halted_out,
             reg0_out     => reg0_out,
             reg1_out     => reg1_out,
             reg2_out     => reg2_out,
-            reg3_out     => reg3_out
+            reg3_out     => reg3_out,
+            v0_lane0_out => v0_lane0_out
         );
 end architecture rtl;
