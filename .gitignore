@@ -1,0 +1,5 @@
+*.cf
+*.o
+work-obj08.cf
+*.ghw
+*.vcd
