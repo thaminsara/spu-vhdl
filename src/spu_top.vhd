@@ -1,5 +1,6 @@
 library ieee;
 use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
 use work.spu_pkg.all;
 
 entity spu_top is
@@ -13,12 +14,18 @@ entity spu_top is
         -- Observability
         pc_out       : out std_logic_vector(ADDR_W - 1 downto 0);
         shadow_busy  : out std_logic;
-        cond_met_out : out std_logic
+        shadow_depth : out integer range 0 to SHADOW_DEPTH;
+        cond_met_out : out std_logic;
+        reg0_out     : out signed(DATA_W - 1 downto 0);
+        reg1_out     : out signed(DATA_W - 1 downto 0);
+        reg2_out     : out signed(DATA_W - 1 downto 0);
+        reg3_out     : out signed(DATA_W - 1 downto 0)
     );
 end entity spu_top;
 
 architecture rtl of spu_top is
     signal core_fetch_req : std_logic;
+    signal core_flush     : std_logic;
     signal core_we        : std_logic;
     signal core_addr      : std_logic_vector(ADDR_W - 1 downto 0);
     signal core_wdata     : std_logic_vector(DATA_W - 1 downto 0);
@@ -51,6 +58,7 @@ begin
         port map (
             clk         => clk,
             rst_n       => rst_n,
+            flush       => core_flush,
             macro_in    => cache_rdata,
             macro_valid => macro_valid,
             super_out   => super_bus,
@@ -65,11 +73,17 @@ begin
             super_ready  => super_ready,
             cache_rdata  => cache_rdata,
             fetch_req    => core_fetch_req,
+            pack_flush   => core_flush,
             cache_we     => core_we,
             cache_addr   => core_addr,
             cache_wdata  => core_wdata,
             pc_out       => pc_out,
             shadow_busy  => shadow_busy,
-            cond_met_out => cond_met_out
+            shadow_depth => shadow_depth,
+            cond_met_out => cond_met_out,
+            reg0_out     => reg0_out,
+            reg1_out     => reg1_out,
+            reg2_out     => reg2_out,
+            reg3_out     => reg3_out
         );
 end architecture rtl;

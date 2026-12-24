@@ -7,6 +7,7 @@ entity instruction_packager is
     port (
         clk         : in  std_logic;
         rst_n       : in  std_logic;
+        flush       : in  std_logic;
         macro_in    : in  std_logic_vector(DATA_W - 1 downto 0);
         macro_valid : in  std_logic;
         super_out   : out super_inst_t;
@@ -30,7 +31,10 @@ begin
             super_ready     <= '0';
             super_out.valid <= '0';
 
-            if macro_valid = '1' then
+            if flush = '1' then
+                has_first  <= '0';
+                hold_macro <= (others => '0');
+            elsif macro_valid = '1' then
                 if has_first = '0' then
                     hold_macro <= macro_in;
                     has_first  <= '1';
@@ -38,7 +42,7 @@ begin
                     fused.macro_a   := hold_macro;
                     fused.macro_b   := macro_in;
                     fused.cond_mode := hold_macro(27 downto 26);
-                    fused.imm       := resize(signed(macro_in(15 downto 0)), DATA_W);
+                    fused.imm       := resize(signed(hold_macro(15 downto 0)), DATA_W);
                     fused.valid     := '1';
 
                     super_out   <= fused;
