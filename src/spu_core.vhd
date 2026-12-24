@@ -365,8 +365,37 @@ begin
                         cache_we    <= '1';
                         state       <= S_STORE_REQ;
                     else
-                        pc    <= pc + 2;
-                        state <= S_FETCH_A_REQ;
+                        met := cond_is_met(active_inst.cond_mode, signed(cache_rdata), active_inst.imm);
+                        if br_taken_lat = '1' then
+                            if shadow_sp < SHADOW_DEPTH then
+                                shadow_stack(shadow_sp).inst <= active_inst;
+                                shadow_stack(shadow_sp).pc   <= pc + 2;
+                                shadow_sp                    <= shadow_sp + 1;
+                            end if;
+                            pc         <= br_tgt_lat;
+                            pack_flush <= '1';
+                            state      <= S_FETCH_A_REQ;
+                        elsif ret_lat = '1' and shadow_sp > 0 then
+                            active_inst <= shadow_stack(shadow_sp - 1).inst;
+                            pc          <= shadow_stack(shadow_sp - 1).pc;
+                            shadow_sp   <= shadow_sp - 1;
+                            pack_flush  <= '1';
+                            state       <= S_EXEC;
+                        elsif not met then
+                            state <= S_EXEC;
+                        else
+                            cond_met_out <= '1';
+                            if shadow_sp > 0 then
+                                active_inst <= shadow_stack(shadow_sp - 1).inst;
+                                pc          <= shadow_stack(shadow_sp - 1).pc;
+                                shadow_sp   <= shadow_sp - 1;
+                                pack_flush  <= '1';
+                                state       <= S_EXEC;
+                            else
+                                pc    <= pc + 2;
+                                state <= S_FETCH_A_REQ;
+                            end if;
+                        end if;
                     end if;
 
                 when S_VLOAD_REQ =>
@@ -379,11 +408,41 @@ begin
                         cache_addr <= std_logic_vector(vload_base + to_unsigned(vload_idx + 1, ADDR_W));
                         state      <= S_VLOAD_REQ;
                     else
-                        pc    <= pc + 2;
-                        state <= S_FETCH_A_REQ;
+                        met := cond_is_met(active_inst.cond_mode, regs(to_integer(unsigned(active_inst.macro_a(25 downto 23)))), active_inst.imm);
+                        if br_taken_lat = '1' then
+                            if shadow_sp < SHADOW_DEPTH then
+                                shadow_stack(shadow_sp).inst <= active_inst;
+                                shadow_stack(shadow_sp).pc   <= pc + 2;
+                                shadow_sp                    <= shadow_sp + 1;
+                            end if;
+                            pc         <= br_tgt_lat;
+                            pack_flush <= '1';
+                            state      <= S_FETCH_A_REQ;
+                        elsif ret_lat = '1' and shadow_sp > 0 then
+                            active_inst <= shadow_stack(shadow_sp - 1).inst;
+                            pc          <= shadow_stack(shadow_sp - 1).pc;
+                            shadow_sp   <= shadow_sp - 1;
+                            pack_flush  <= '1';
+                            state       <= S_EXEC;
+                        elsif not met then
+                            state <= S_EXEC;
+                        else
+                            cond_met_out <= '1';
+                            if shadow_sp > 0 then
+                                active_inst <= shadow_stack(shadow_sp - 1).inst;
+                                pc          <= shadow_stack(shadow_sp - 1).pc;
+                                shadow_sp   <= shadow_sp - 1;
+                                pack_flush  <= '1';
+                                state       <= S_EXEC;
+                            else
+                                pc    <= pc + 2;
+                                state <= S_FETCH_A_REQ;
+                            end if;
+                        end if;
                     end if;
 
                 when S_STORE_REQ =>
+                    met := cond_is_met(active_inst.cond_mode, regs(to_integer(unsigned(active_inst.macro_a(25 downto 23)))), active_inst.imm);
                     if br_taken_lat = '1' then
                         if shadow_sp < SHADOW_DEPTH then
                             shadow_stack(shadow_sp).inst <= active_inst;
@@ -393,9 +452,26 @@ begin
                         pc         <= br_tgt_lat;
                         pack_flush <= '1';
                         state      <= S_FETCH_A_REQ;
+                    elsif ret_lat = '1' and shadow_sp > 0 then
+                        active_inst <= shadow_stack(shadow_sp - 1).inst;
+                        pc          <= shadow_stack(shadow_sp - 1).pc;
+                        shadow_sp   <= shadow_sp - 1;
+                        pack_flush  <= '1';
+                        state       <= S_EXEC;
+                    elsif not met then
+                        state <= S_EXEC;
                     else
-                        pc    <= pc + 2;
-                        state <= S_FETCH_A_REQ;
+                        cond_met_out <= '1';
+                        if shadow_sp > 0 then
+                            active_inst <= shadow_stack(shadow_sp - 1).inst;
+                            pc          <= shadow_stack(shadow_sp - 1).pc;
+                            shadow_sp   <= shadow_sp - 1;
+                            pack_flush  <= '1';
+                            state       <= S_EXEC;
+                        else
+                            pc    <= pc + 2;
+                            state <= S_FETCH_A_REQ;
+                        end if;
                     end if;
 
                 when S_HALTED =>
