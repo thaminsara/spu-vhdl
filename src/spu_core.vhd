@@ -73,6 +73,8 @@ architecture rtl of spu_core is
     signal br_taken_lat  : std_logic := '0';
     signal br_tgt_lat    : unsigned(ADDR_W - 1 downto 0) := (others => '0');
     signal ret_lat       : std_logic := '0';
+    signal cond_rd_lat   : integer range 0 to REG_COUNT - 1 := 0;
+    signal cond_is_load  : std_logic := '0';
 
     function cond_is_met(
         mode : std_logic_vector(1 downto 0);
@@ -117,6 +119,8 @@ begin
         variable has_load         : boolean;
         variable has_vload        : boolean;
         variable has_store        : boolean;
+        variable check_reg        : integer;
+        variable check_val        : signed(DATA_W - 1 downto 0);
         variable met              : boolean;
     begin
         if rst_n = '0' then
@@ -133,6 +137,7 @@ begin
             pending_store <= '0';
             br_taken_lat  <= '0';
             ret_lat       <= '0';
+            cond_is_load  <= '0';
         elsif rising_edge(clk) then
             fetch_req    <= '0';
             pack_flush   <= '0';
@@ -300,6 +305,13 @@ begin
                         when others => null;
                     end case;
 
+                    if active_inst.cond_src = '1' then
+                        check_reg := rd_b;
+                    else
+                        check_reg := rd_a;
+                    end if;
+                    check_val := regs_next(check_reg);
+
                     regs          <= regs_next;
                     v0            <= v0_next;
                     sat_cnt       <= sat_cnt + to_unsigned(sat_hits, DATA_W);
@@ -307,6 +319,8 @@ begin
                     br_taken_lat  <= '1' when br_taken else '0';
                     br_tgt_lat    <= br_target;
                     ret_lat       <= '1' when ret_req else '0';
+                    cond_rd_lat   <= check_reg;
+                    cond_is_load  <= '1' when has_load else '0';
 
                     if halt_req then
                         state <= S_HALTED;
@@ -320,7 +334,7 @@ begin
                         cache_we    <= '1';
                         state       <= S_STORE_REQ;
                     else
-                        met := cond_is_met(active_inst.cond_mode, regs_next(rd_a), active_inst.imm);
+                        met := cond_is_met(active_inst.cond_mode, check_val, active_inst.imm);
 
                         if br_taken then
                             if shadow_sp < SHADOW_DEPTH then
@@ -365,7 +379,13 @@ begin
                         cache_we    <= '1';
                         state       <= S_STORE_REQ;
                     else
-                        met := cond_is_met(active_inst.cond_mode, signed(cache_rdata), active_inst.imm);
+                        if cond_is_load = '1' and cond_rd_lat = load_rd then
+                            check_val := signed(cache_rdata);
+                        else
+                            check_val := regs(cond_rd_lat);
+                        end if;
+                        met := cond_is_met(active_inst.cond_mode, check_val, active_inst.imm);
+
                         if br_taken_lat = '1' then
                             if shadow_sp < SHADOW_DEPTH then
                                 shadow_stack(shadow_sp).inst <= active_inst;
@@ -408,7 +428,7 @@ begin
                         cache_addr <= std_logic_vector(vload_base + to_unsigned(vload_idx + 1, ADDR_W));
                         state      <= S_VLOAD_REQ;
                     else
-                        met := cond_is_met(active_inst.cond_mode, regs(to_integer(unsigned(active_inst.macro_a(25 downto 23)))), active_inst.imm);
+                        met := cond_is_met(active_inst.cond_mode, regs(cond_rd_lat), active_inst.imm);
                         if br_taken_lat = '1' then
                             if shadow_sp < SHADOW_DEPTH then
                                 shadow_stack(shadow_sp).inst <= active_inst;
@@ -442,7 +462,7 @@ begin
                     end if;
 
                 when S_STORE_REQ =>
-                    met := cond_is_met(active_inst.cond_mode, regs(to_integer(unsigned(active_inst.macro_a(25 downto 23)))), active_inst.imm);
+                    met := cond_is_met(active_inst.cond_mode, regs(cond_rd_lat), active_inst.imm);
                     if br_taken_lat = '1' then
                         if shadow_sp < SHADOW_DEPTH then
                             shadow_stack(shadow_sp).inst <= active_inst;

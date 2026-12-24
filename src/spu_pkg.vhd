@@ -20,15 +20,15 @@ package spu_pkg is
     constant OP_BRANCH    : std_logic_vector(3 downto 0) := "0101";
     constant OP_LOADI     : std_logic_vector(3 downto 0) := "0110"; -- Load signed 16-bit immediate into rd
     constant OP_RET       : std_logic_vector(3 downto 0) := "0111"; -- Explicit return from shadow stack
-    constant OP_MUL_Q     : std_logic_vector(3 downto 0) := "1000"; -- Q16.16 saturated multiply
+    constant OP_MUL_Q     : std_logic_vector(3 downto 0) := "1000"; -- Q16.16 saturated rounded multiply
     constant OP_MAC_Q     : std_logic_vector(3 downto 0) := "1001"; -- Q16.16 multiply-accumulate
-    constant OP_CLAMP_Q   : std_logic_vector(3 downto 0) := "1010"; -- Clamp rd to [-1.0, +1.0] in Q16.16
+    constant OP_CLAMP_Q   : std_logic_vector(3 downto 0) := "1010"; -- Clamp rd to [imm_min, imm_max] or unit
     constant OP_VLOAD     : std_logic_vector(3 downto 0) := "1011"; -- Load 4 SIMD lanes from unified cache
     constant OP_VMUL_Q    : std_logic_vector(3 downto 0) := "1100"; -- 4-lane Q16.16 multiply with scalar rs1
     constant OP_VFMAC_Q   : std_logic_vector(3 downto 0) := "1101"; -- 4-lane Q16.16 fused MAC
     constant OP_HALT      : std_logic_vector(3 downto 0) := "1111"; -- Halt core execution
 
-    -- Loop-until conditions (bits 27 downto 26 in macro A)
+    -- Loop-until conditions (bits 27 downto 26)
     constant COND_NONE    : std_logic_vector(1 downto 0) := "00"; -- Run once
     constant COND_EQ_ZERO : std_logic_vector(1 downto 0) := "01"; -- Repeat until rd == 0
     constant COND_GE_IMM  : std_logic_vector(1 downto 0) := "10"; -- Repeat until rd >= imm
@@ -41,6 +41,7 @@ package spu_pkg is
         macro_a   : std_logic_vector(DATA_W - 1 downto 0);
         macro_b   : std_logic_vector(DATA_W - 1 downto 0);
         cond_mode : std_logic_vector(1 downto 0);
+        cond_src  : std_logic; -- '0' = macro_a.rd, '1' = macro_b.rd
         imm       : signed(DATA_W - 1 downto 0);
         valid     : std_logic;
     end record;
@@ -62,16 +63,17 @@ package spu_pkg is
         imm  : integer
     ) return std_logic_vector;
 
-    -- Q16.16 saturated arithmetic helpers
+    -- Q16.16 saturated & rounded arithmetic helpers
     function sat_add_q(a, b : signed(DATA_W - 1 downto 0); sat_hit : out boolean) return signed;
     function mul_q16(a, b : signed(DATA_W - 1 downto 0); sat_hit : out boolean) return signed;
     function clamp_q16_unit(x : signed(DATA_W - 1 downto 0); sat_hit : out boolean) return signed;
 end package spu_pkg;
 
 package body spu_pkg is
-    constant MAX_S32 : signed(63 downto 0) := to_signed(2147483647, 64);
-    constant MIN_S32 : signed(63 downto 0) := to_signed(-2147483647 - 1, 64);
-    constant ONE_Q16 : signed(DATA_W - 1 downto 0) := to_signed(65536, DATA_W);
+    constant MAX_S32    : signed(63 downto 0) := to_signed(2147483647, 64);
+    constant MIN_S32    : signed(63 downto 0) := to_signed(-2147483647 - 1, 64);
+    constant ONE_Q16    : signed(DATA_W - 1 downto 0) := to_signed(65536, DATA_W);
+    constant HALF_Q16_P : signed(63 downto 0) := to_signed(32768, 64);
 
     function encode_macro(
         op   : std_logic_vector(3 downto 0);
@@ -109,11 +111,17 @@ package body spu_pkg is
 
     function mul_q16(a, b : signed(DATA_W - 1 downto 0); sat_hit : out boolean) return signed is
         variable prod64  : signed(63 downto 0);
+        variable rounded : signed(63 downto 0);
         variable scaled  : signed(63 downto 0);
     begin
         sat_hit := false;
         prod64  := resize(a, 64) * resize(b, 64);
-        scaled  := shift_right(prod64, Q_FRAC);
+        if prod64 >= 0 then
+            rounded := prod64 + HALF_Q16_P;
+        else
+            rounded := prod64 - HALF_Q16_P;
+        end if;
+        scaled := shift_right(rounded, Q_FRAC);
         if scaled > MAX_S32 then
             sat_hit := true;
             return signed(MAX_S32(DATA_W - 1 downto 0));

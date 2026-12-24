@@ -11,7 +11,8 @@ entity instruction_packager is
         macro_in    : in  std_logic_vector(DATA_W - 1 downto 0);
         macro_valid : in  std_logic;
         super_out   : out super_inst_t;
-        super_ready : out std_logic
+        super_ready : out std_logic;
+        pack_busy   : out std_logic
     );
 end entity instruction_packager;
 
@@ -19,6 +20,8 @@ architecture rtl of instruction_packager is
     signal hold_macro : std_logic_vector(DATA_W - 1 downto 0) := (others => '0');
     signal has_first  : std_logic := '0';
 begin
+    pack_busy <= has_first;
+
     process (clk, rst_n)
         variable fused : super_inst_t;
     begin
@@ -41,8 +44,15 @@ begin
                 else
                     fused.macro_a   := hold_macro;
                     fused.macro_b   := macro_in;
-                    fused.cond_mode := hold_macro(27 downto 26);
-                    fused.imm       := resize(signed(hold_macro(15 downto 0)), DATA_W);
+                    if hold_macro(27 downto 26) /= COND_NONE then
+                        fused.cond_mode := hold_macro(27 downto 26);
+                        fused.cond_src  := '0';
+                        fused.imm       := resize(signed(hold_macro(15 downto 0)), DATA_W);
+                    else
+                        fused.cond_mode := macro_in(27 downto 26);
+                        fused.cond_src  := '1';
+                        fused.imm       := resize(signed(macro_in(15 downto 0)), DATA_W);
+                    end if;
                     fused.valid     := '1';
 
                     super_out   <= fused;

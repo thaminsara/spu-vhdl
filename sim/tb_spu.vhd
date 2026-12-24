@@ -63,18 +63,14 @@ begin
     begin
         -- Q16.16 simulation test:
         -- R0 = 1.5 (98304), R1 = 0.5 (32768), R2 = MUL_Q(R0, R1) = 0.75 (49152)
-        write_word(0, encode_macro(OP_LOADI, COND_NONE, 0, 0, 0, 0));
-        write_word(1, encode_macro(OP_LOADI, COND_NONE, 1, 0, 0, 0));
+        write_word(0, encode_macro(OP_LOAD, COND_NONE, 0, 0, 0, 10));
+        write_word(1, encode_macro(OP_LOAD, COND_NONE, 1, 0, 0, 11));
         write_word(2, encode_macro(OP_MUL_Q, COND_NONE, 2, 0, 1, 0));
         write_word(3, encode_macro(OP_HALT,  COND_NONE, 0, 0, 0, 0));
 
         -- Seed Q16.16 values into unified cache data words 10 & 11
         write_word(10, std_logic_vector(to_signed(98304, DATA_W))); -- 1.5
         write_word(11, std_logic_vector(to_signed(32768, DATA_W))); -- 0.5
-
-        -- Patch macro 0/1 to load from unified cache addresses 10 and 11
-        write_word(0, encode_macro(OP_LOAD, COND_NONE, 0, 0, 0, 10));
-        write_word(1, encode_macro(OP_LOAD, COND_NONE, 1, 0, 0, 11));
 
         -- Seed 4-lane SIMD vector data at unified cache words 20..23
         write_word(20, std_logic_vector(to_signed(65536, DATA_W))); -- 1.0
