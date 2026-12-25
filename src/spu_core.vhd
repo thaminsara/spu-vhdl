@@ -109,8 +109,7 @@ begin
         variable imm_a, imm_b     : signed(DATA_W - 1 downto 0);
         variable regs_next        : reg_array_t;
         variable v0_next          : simd_vec_t;
-        variable tmp_q, mac_q     : signed(DATA_W - 1 downto 0);
-        variable sat_any, sat_i   : boolean;
+        variable sat_res, mac_res : sat_result_t;
         variable sat_hits         : natural;
         variable br_taken         : boolean;
         variable br_target        : unsigned(ADDR_W - 1 downto 0);
@@ -194,25 +193,29 @@ begin
                     -- Execute macro A
                     case op_a is
                         when OP_ADD =>
-                            regs_next(rd_a) := sat_add_q(regs_next(rs1_a), regs_next(rs2_a), sat_any);
-                            if sat_any then sat_hits := sat_hits + 1; end if;
+                            sat_res := sat_add_q(regs_next(rs1_a), regs_next(rs2_a));
+                            regs_next(rd_a) := sat_res.val;
+                            if sat_res.sat then sat_hits := sat_hits + 1; end if;
                         when OP_SUB =>
-                            regs_next(rd_a) := sat_add_q(regs_next(rs1_a), -imm_a, sat_any);
-                            if sat_any then sat_hits := sat_hits + 1; end if;
+                            sat_res := sat_add_q(regs_next(rs1_a), -imm_a);
+                            regs_next(rd_a) := sat_res.val;
+                            if sat_res.sat then sat_hits := sat_hits + 1; end if;
                         when OP_LOADI =>
                             regs_next(rd_a) := imm_a;
                         when OP_MUL_Q =>
-                            regs_next(rd_a) := mul_q16(regs_next(rs1_a), regs_next(rs2_a), sat_any);
-                            if sat_any then sat_hits := sat_hits + 1; end if;
+                            sat_res := mul_q16(regs_next(rs1_a), regs_next(rs2_a));
+                            regs_next(rd_a) := sat_res.val;
+                            if sat_res.sat then sat_hits := sat_hits + 1; end if;
                         when OP_MAC_Q =>
-                            tmp_q := mul_q16(regs_next(rs1_a), regs_next(rs2_a), sat_any);
-                            if sat_any then sat_hits := sat_hits + 1; end if;
-                            mac_q := sat_add_q(regs_next(rd_a), tmp_q, sat_i);
-                            if sat_i then sat_hits := sat_hits + 1; end if;
-                            regs_next(rd_a) := mac_q;
+                            sat_res := mul_q16(regs_next(rs1_a), regs_next(rs2_a));
+                            if sat_res.sat then sat_hits := sat_hits + 1; end if;
+                            mac_res := sat_add_q(regs_next(rd_a), sat_res.val);
+                            if mac_res.sat then sat_hits := sat_hits + 1; end if;
+                            regs_next(rd_a) := mac_res.val;
                         when OP_CLAMP_Q =>
-                            regs_next(rd_a) := clamp_q16_unit(regs_next(rs1_a), sat_any);
-                            if sat_any then sat_hits := sat_hits + 1; end if;
+                            sat_res := clamp_q16_unit(regs_next(rs1_a));
+                            regs_next(rd_a) := sat_res.val;
+                            if sat_res.sat then sat_hits := sat_hits + 1; end if;
                         when OP_LOAD =>
                             has_load := true;
                             load_rd  := rd_a;
@@ -228,15 +231,17 @@ begin
                             store_data <= std_logic_vector(regs_next(rd_a));
                         when OP_VMUL_Q =>
                             for i in 0 to SIMD_LANES - 1 loop
-                                v0_next(i) := mul_q16(v0_next(i), regs_next(rs1_a), sat_any);
-                                if sat_any then sat_hits := sat_hits + 1; end if;
+                                sat_res := mul_q16(v0_next(i), regs_next(rs1_a));
+                                v0_next(i) := sat_res.val;
+                                if sat_res.sat then sat_hits := sat_hits + 1; end if;
                             end loop;
                         when OP_VFMAC_Q =>
                             for i in 0 to SIMD_LANES - 1 loop
-                                tmp_q := mul_q16(regs_next(rs1_a), regs_next(rs2_a), sat_any);
-                                if sat_any then sat_hits := sat_hits + 1; end if;
-                                v0_next(i) := sat_add_q(v0_next(i), tmp_q, sat_i);
-                                if sat_i then sat_hits := sat_hits + 1; end if;
+                                sat_res := mul_q16(regs_next(rs1_a), regs_next(rs2_a));
+                                if sat_res.sat then sat_hits := sat_hits + 1; end if;
+                                mac_res := sat_add_q(v0_next(i), sat_res.val);
+                                v0_next(i) := mac_res.val;
+                                if mac_res.sat then sat_hits := sat_hits + 1; end if;
                             end loop;
                         when OP_BRANCH =>
                             br_taken  := true;
@@ -251,25 +256,29 @@ begin
                     -- Execute macro B
                     case op_b is
                         when OP_ADD =>
-                            regs_next(rd_b) := sat_add_q(regs_next(rs1_b), regs_next(rs2_b), sat_any);
-                            if sat_any then sat_hits := sat_hits + 1; end if;
+                            sat_res := sat_add_q(regs_next(rs1_b), regs_next(rs2_b));
+                            regs_next(rd_b) := sat_res.val;
+                            if sat_res.sat then sat_hits := sat_hits + 1; end if;
                         when OP_SUB =>
-                            regs_next(rd_b) := sat_add_q(regs_next(rs1_b), -imm_b, sat_any);
-                            if sat_any then sat_hits := sat_hits + 1; end if;
+                            sat_res := sat_add_q(regs_next(rs1_b), -imm_b);
+                            regs_next(rd_b) := sat_res.val;
+                            if sat_res.sat then sat_hits := sat_hits + 1; end if;
                         when OP_LOADI =>
                             regs_next(rd_b) := imm_b;
                         when OP_MUL_Q =>
-                            regs_next(rd_b) := mul_q16(regs_next(rs1_b), regs_next(rs2_b), sat_any);
-                            if sat_any then sat_hits := sat_hits + 1; end if;
+                            sat_res := mul_q16(regs_next(rs1_b), regs_next(rs2_b));
+                            regs_next(rd_b) := sat_res.val;
+                            if sat_res.sat then sat_hits := sat_hits + 1; end if;
                         when OP_MAC_Q =>
-                            tmp_q := mul_q16(regs_next(rs1_b), regs_next(rs2_b), sat_any);
-                            if sat_any then sat_hits := sat_hits + 1; end if;
-                            mac_q := sat_add_q(regs_next(rd_b), tmp_q, sat_i);
-                            if sat_i then sat_hits := sat_hits + 1; end if;
-                            regs_next(rd_b) := mac_q;
+                            sat_res := mul_q16(regs_next(rs1_b), regs_next(rs2_b));
+                            if sat_res.sat then sat_hits := sat_hits + 1; end if;
+                            mac_res := sat_add_q(regs_next(rd_b), sat_res.val);
+                            if mac_res.sat then sat_hits := sat_hits + 1; end if;
+                            regs_next(rd_b) := mac_res.val;
                         when OP_CLAMP_Q =>
-                            regs_next(rd_b) := clamp_q16_unit(regs_next(rs1_b), sat_any);
-                            if sat_any then sat_hits := sat_hits + 1; end if;
+                            sat_res := clamp_q16_unit(regs_next(rs1_b));
+                            regs_next(rd_b) := sat_res.val;
+                            if sat_res.sat then sat_hits := sat_hits + 1; end if;
                         when OP_LOAD =>
                             has_load := true;
                             load_rd  := rd_b;
@@ -285,15 +294,17 @@ begin
                             store_data <= std_logic_vector(regs_next(rd_b));
                         when OP_VMUL_Q =>
                             for i in 0 to SIMD_LANES - 1 loop
-                                v0_next(i) := mul_q16(v0_next(i), regs_next(rs1_b), sat_any);
-                                if sat_any then sat_hits := sat_hits + 1; end if;
+                                sat_res := mul_q16(v0_next(i), regs_next(rs1_b));
+                                v0_next(i) := sat_res.val;
+                                if sat_res.sat then sat_hits := sat_hits + 1; end if;
                             end loop;
                         when OP_VFMAC_Q =>
                             for i in 0 to SIMD_LANES - 1 loop
-                                tmp_q := mul_q16(regs_next(rs1_b), regs_next(rs2_b), sat_any);
-                                if sat_any then sat_hits := sat_hits + 1; end if;
-                                v0_next(i) := sat_add_q(v0_next(i), tmp_q, sat_i);
-                                if sat_i then sat_hits := sat_hits + 1; end if;
+                                sat_res := mul_q16(regs_next(rs1_b), regs_next(rs2_b));
+                                if sat_res.sat then sat_hits := sat_hits + 1; end if;
+                                mac_res := sat_add_q(v0_next(i), sat_res.val);
+                                v0_next(i) := mac_res.val;
+                                if mac_res.sat then sat_hits := sat_hits + 1; end if;
                             end loop;
                         when OP_BRANCH =>
                             br_taken  := true;

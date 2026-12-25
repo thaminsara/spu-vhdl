@@ -37,6 +37,11 @@ package spu_pkg is
     type reg_array_t  is array (0 to REG_COUNT - 1)  of signed(DATA_W - 1 downto 0);
     type simd_vec_t   is array (0 to SIMD_LANES - 1) of signed(DATA_W - 1 downto 0);
 
+    type sat_result_t is record
+        val : signed(DATA_W - 1 downto 0);
+        sat : boolean;
+    end record;
+
     type super_inst_t is record
         macro_a   : std_logic_vector(DATA_W - 1 downto 0);
         macro_b   : std_logic_vector(DATA_W - 1 downto 0);
@@ -64,9 +69,9 @@ package spu_pkg is
     ) return std_logic_vector;
 
     -- Q16.16 saturated & rounded arithmetic helpers
-    function sat_add_q(a, b : signed(DATA_W - 1 downto 0); sat_hit : out boolean) return signed;
-    function mul_q16(a, b : signed(DATA_W - 1 downto 0); sat_hit : out boolean) return signed;
-    function clamp_q16_unit(x : signed(DATA_W - 1 downto 0); sat_hit : out boolean) return signed;
+    function sat_add_q(a, b : signed(DATA_W - 1 downto 0)) return sat_result_t;
+    function mul_q16(a, b : signed(DATA_W - 1 downto 0)) return sat_result_t;
+    function clamp_q16_unit(x : signed(DATA_W - 1 downto 0)) return sat_result_t;
 end package spu_pkg;
 
 package body spu_pkg is
@@ -94,27 +99,32 @@ package body spu_pkg is
         return word;
     end function;
 
-    function sat_add_q(a, b : signed(DATA_W - 1 downto 0); sat_hit : out boolean) return signed is
+    function sat_add_q(a, b : signed(DATA_W - 1 downto 0)) return sat_result_t is
         variable sum64 : signed(63 downto 0);
+        variable res   : sat_result_t;
     begin
-        sat_hit := false;
+        res.sat := false;
         sum64 := resize(a, 64) + resize(b, 64);
         if sum64 > MAX_S32 then
-            sat_hit := true;
-            return signed(MAX_S32(DATA_W - 1 downto 0));
+            res.sat := true;
+            res.val := signed(MAX_S32(DATA_W - 1 downto 0));
+            return res;
         elsif sum64 < MIN_S32 then
-            sat_hit := true;
-            return signed(MIN_S32(DATA_W - 1 downto 0));
+            res.sat := true;
+            res.val := signed(MIN_S32(DATA_W - 1 downto 0));
+            return res;
         end if;
-        return resize(sum64, DATA_W);
+        res.val := resize(sum64, DATA_W);
+        return res;
     end function;
 
-    function mul_q16(a, b : signed(DATA_W - 1 downto 0); sat_hit : out boolean) return signed is
+    function mul_q16(a, b : signed(DATA_W - 1 downto 0)) return sat_result_t is
         variable prod64  : signed(63 downto 0);
         variable rounded : signed(63 downto 0);
         variable scaled  : signed(63 downto 0);
+        variable res     : sat_result_t;
     begin
-        sat_hit := false;
+        res.sat := false;
         prod64  := resize(a, 64) * resize(b, 64);
         if prod64 >= 0 then
             rounded := prod64 + HALF_Q16_P;
@@ -123,25 +133,32 @@ package body spu_pkg is
         end if;
         scaled := shift_right(rounded, Q_FRAC);
         if scaled > MAX_S32 then
-            sat_hit := true;
-            return signed(MAX_S32(DATA_W - 1 downto 0));
+            res.sat := true;
+            res.val := signed(MAX_S32(DATA_W - 1 downto 0));
+            return res;
         elsif scaled < MIN_S32 then
-            sat_hit := true;
-            return signed(MIN_S32(DATA_W - 1 downto 0));
+            res.sat := true;
+            res.val := signed(MIN_S32(DATA_W - 1 downto 0));
+            return res;
         end if;
-        return resize(scaled, DATA_W);
+        res.val := resize(scaled, DATA_W);
+        return res;
     end function;
 
-    function clamp_q16_unit(x : signed(DATA_W - 1 downto 0); sat_hit : out boolean) return signed is
+    function clamp_q16_unit(x : signed(DATA_W - 1 downto 0)) return sat_result_t is
+        variable res : sat_result_t;
     begin
-        sat_hit := false;
+        res.sat := false;
         if x > ONE_Q16 then
-            sat_hit := true;
-            return ONE_Q16;
+            res.sat := true;
+            res.val := ONE_Q16;
+            return res;
         elsif x < (-ONE_Q16) then
-            sat_hit := true;
-            return -ONE_Q16;
+            res.sat := true;
+            res.val := -ONE_Q16;
+            return res;
         end if;
-        return x;
+        res.val := x;
+        return res;
     end function;
 end package body spu_pkg;
