@@ -52,12 +52,12 @@ architecture rtl of spu_core is
     signal regs : reg_array_t := (others => (others => '0'));
     signal v0   : simd_vec_t  := (others => (others => '0'));
 
-    -- Active super-instruction & PC
-    signal active_inst : super_inst_t;
+    -- Active super-instruction & PC (initialized to avoid metavalues before first pack)
+    signal active_inst : super_inst_t := SUPER_INST_ZERO;
     signal pc          : unsigned(ADDR_W - 1 downto 0) := (others => '0');
 
     -- Nested shadow stack: preserves main super-instructions across branches
-    signal shadow_stack : shadow_stack_t;
+    signal shadow_stack : shadow_stack_t := (others => (inst => SUPER_INST_ZERO, pc => (others => '0')));
     signal shadow_sp    : integer range 0 to work.spu_pkg.SHADOW_DEPTH := 0;
 
     -- Saturation counter for fixed-point simulation telemetry
@@ -75,6 +75,27 @@ architecture rtl of spu_core is
     signal ret_lat       : std_logic := '0';
     signal cond_rd_lat   : integer range 0 to REG_COUNT - 1 := 0;
     signal cond_is_load  : std_logic := '0';
+
+    function safe_slv_to_int(slv : std_logic_vector) return integer is
+    begin
+        for i in slv'range loop
+            if slv(i) /= '0' and slv(i) /= '1' then
+                return 0;
+            end if;
+        end loop;
+        return to_integer(unsigned(slv));
+    end function;
+
+    function safe_slv_to_signed(slv : std_logic_vector) return signed is
+        variable res : signed(slv'range) := (others => '0');
+    begin
+        for i in slv'range loop
+            if slv(i) /= '0' and slv(i) /= '1' then
+                return res;
+            end if;
+        end loop;
+        return signed(slv);
+    end function;
 
     function cond_is_met(
         mode : std_logic_vector(1 downto 0);
@@ -127,6 +148,8 @@ begin
             pc            <= (others => '0');
             regs          <= (others => (others => '0'));
             v0            <= (others => (others => '0'));
+            active_inst   <= SUPER_INST_ZERO;
+            shadow_stack  <= (others => (inst => SUPER_INST_ZERO, pc => (others => '0')));
             shadow_sp     <= 0;
             sat_cnt       <= (others => '0');
             fetch_req     <= '0';
@@ -179,15 +202,15 @@ begin
                     has_store := false;
 
                     op_a  := active_inst.macro_a(31 downto 28);
-                    rd_a  := to_integer(unsigned(active_inst.macro_a(25 downto 23)));
-                    rs1_a := to_integer(unsigned(active_inst.macro_a(22 downto 20)));
-                    rs2_a := to_integer(unsigned(active_inst.macro_a(19 downto 17)));
+                    rd_a  := safe_slv_to_int(active_inst.macro_a(25 downto 23)) mod REG_COUNT;
+                    rs1_a := safe_slv_to_int(active_inst.macro_a(22 downto 20)) mod REG_COUNT;
+                    rs2_a := safe_slv_to_int(active_inst.macro_a(19 downto 17)) mod REG_COUNT;
                     imm_a := resize(signed(active_inst.macro_a(15 downto 0)), DATA_W);
 
                     op_b  := active_inst.macro_b(31 downto 28);
-                    rd_b  := to_integer(unsigned(active_inst.macro_b(25 downto 23)));
-                    rs1_b := to_integer(unsigned(active_inst.macro_b(22 downto 20)));
-                    rs2_b := to_integer(unsigned(active_inst.macro_b(19 downto 17)));
+                    rd_b  := safe_slv_to_int(active_inst.macro_b(25 downto 23)) mod REG_COUNT;
+                    rs1_b := safe_slv_to_int(active_inst.macro_b(22 downto 20)) mod REG_COUNT;
+                    rs2_b := safe_slv_to_int(active_inst.macro_b(19 downto 17)) mod REG_COUNT;
                     imm_b := resize(signed(active_inst.macro_b(15 downto 0)), DATA_W);
 
                     -- Execute macro A
@@ -219,15 +242,15 @@ begin
                         when OP_LOAD =>
                             has_load   := true;
                             load_rd    <= rd_a;
-                            cache_addr <= std_logic_vector(resize(unsigned(active_inst.macro_a(ADDR_W - 1 downto 0)), ADDR_W));
+                            cache_addr <= std_logic_vector(to_unsigned(safe_slv_to_int(active_inst.macro_a(ADDR_W - 1 downto 0)) mod CACHE_WORDS, ADDR_W));
                         when OP_VLOAD =>
                             has_vload  := true;
-                            vload_base <= resize(unsigned(active_inst.macro_a(ADDR_W - 1 downto 0)), ADDR_W);
+                            vload_base <= to_unsigned(safe_slv_to_int(active_inst.macro_a(ADDR_W - 1 downto 0)) mod CACHE_WORDS, ADDR_W);
                             vload_idx  <= 0;
-                            cache_addr <= std_logic_vector(resize(unsigned(active_inst.macro_a(ADDR_W - 1 downto 0)), ADDR_W));
+                            cache_addr <= std_logic_vector(to_unsigned(safe_slv_to_int(active_inst.macro_a(ADDR_W - 1 downto 0)) mod CACHE_WORDS, ADDR_W));
                         when OP_STORE =>
                             has_store  := true;
-                            store_addr <= std_logic_vector(resize(unsigned(active_inst.macro_a(ADDR_W - 1 downto 0)), ADDR_W));
+                            store_addr <= std_logic_vector(to_unsigned(safe_slv_to_int(active_inst.macro_a(ADDR_W - 1 downto 0)) mod CACHE_WORDS, ADDR_W));
                             store_data <= std_logic_vector(regs_next(rd_a));
                         when OP_VMUL_Q =>
                             for i in 0 to SIMD_LANES - 1 loop
@@ -245,7 +268,7 @@ begin
                             end loop;
                         when OP_BRANCH =>
                             br_taken  := true;
-                            br_target := resize(unsigned(active_inst.macro_a(ADDR_W - 1 downto 0)), ADDR_W);
+                            br_target := to_unsigned(safe_slv_to_int(active_inst.macro_a(ADDR_W - 1 downto 0)) mod CACHE_WORDS, ADDR_W);
                         when OP_RET =>
                             ret_req := true;
                         when OP_HALT =>
@@ -282,15 +305,15 @@ begin
                         when OP_LOAD =>
                             has_load   := true;
                             load_rd    <= rd_b;
-                            cache_addr <= std_logic_vector(resize(unsigned(active_inst.macro_b(ADDR_W - 1 downto 0)), ADDR_W));
+                            cache_addr <= std_logic_vector(to_unsigned(safe_slv_to_int(active_inst.macro_b(ADDR_W - 1 downto 0)) mod CACHE_WORDS, ADDR_W));
                         when OP_VLOAD =>
                             has_vload  := true;
-                            vload_base <= resize(unsigned(active_inst.macro_b(ADDR_W - 1 downto 0)), ADDR_W);
+                            vload_base <= to_unsigned(safe_slv_to_int(active_inst.macro_b(ADDR_W - 1 downto 0)) mod CACHE_WORDS, ADDR_W);
                             vload_idx  <= 0;
-                            cache_addr <= std_logic_vector(resize(unsigned(active_inst.macro_b(ADDR_W - 1 downto 0)), ADDR_W));
+                            cache_addr <= std_logic_vector(to_unsigned(safe_slv_to_int(active_inst.macro_b(ADDR_W - 1 downto 0)) mod CACHE_WORDS, ADDR_W));
                         when OP_STORE =>
                             has_store  := true;
-                            store_addr <= std_logic_vector(resize(unsigned(active_inst.macro_b(ADDR_W - 1 downto 0)), ADDR_W));
+                            store_addr <= std_logic_vector(to_unsigned(safe_slv_to_int(active_inst.macro_b(ADDR_W - 1 downto 0)) mod CACHE_WORDS, ADDR_W));
                             store_data <= std_logic_vector(regs_next(rd_b));
                         when OP_VMUL_Q =>
                             for i in 0 to SIMD_LANES - 1 loop
@@ -308,7 +331,7 @@ begin
                             end loop;
                         when OP_BRANCH =>
                             br_taken  := true;
-                            br_target := resize(unsigned(active_inst.macro_b(ADDR_W - 1 downto 0)), ADDR_W);
+                            br_target := to_unsigned(safe_slv_to_int(active_inst.macro_b(ADDR_W - 1 downto 0)) mod CACHE_WORDS, ADDR_W);
                         when OP_RET =>
                             ret_req := true;
                         when OP_HALT =>
@@ -383,7 +406,7 @@ begin
                     state <= S_LOAD_WAIT;
 
                 when S_LOAD_WAIT =>
-                    regs(load_rd) <= signed(cache_rdata);
+                    regs(load_rd) <= safe_slv_to_signed(cache_rdata);
                     if pending_store = '1' then
                         cache_addr  <= store_addr;
                         cache_wdata <= store_data;
@@ -391,7 +414,7 @@ begin
                         state       <= S_STORE_REQ;
                     else
                         if cond_is_load = '1' and cond_rd_lat = load_rd then
-                            check_val := signed(cache_rdata);
+                            check_val := safe_slv_to_signed(cache_rdata);
                         else
                             check_val := regs(cond_rd_lat);
                         end if;
@@ -433,7 +456,7 @@ begin
                     state <= S_VLOAD_WAIT;
 
                 when S_VLOAD_WAIT =>
-                    v0(vload_idx) <= signed(cache_rdata);
+                    v0(vload_idx) <= safe_slv_to_signed(cache_rdata);
                     if vload_idx < SIMD_LANES - 1 then
                         vload_idx  <= vload_idx + 1;
                         cache_addr <= std_logic_vector(vload_base + to_unsigned(vload_idx + 1, ADDR_W));
