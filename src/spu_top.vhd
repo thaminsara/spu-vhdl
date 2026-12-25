@@ -25,22 +25,23 @@ entity spu_top is
 end entity spu_top;
 
 architecture rtl of spu_top is
-    signal core_fetch_req  : std_logic;
-    signal core_pack_flush : std_logic;
-    signal core_cache_we   : std_logic;
-    signal core_cache_addr : std_logic_vector(ADDR_W - 1 downto 0);
-    signal core_cache_wdata: std_logic_vector(DATA_W - 1 downto 0);
-    signal cache_rdata     : std_logic_vector(DATA_W - 1 downto 0);
+    signal core_fetch_req   : std_logic;
+    signal core_pack_flush  : std_logic;
+    signal core_cache_we    : std_logic;
+    signal core_cache_addr  : std_logic_vector(ADDR_W - 1 downto 0);
+    signal core_cache_wdata : std_logic_vector(DATA_W - 1 downto 0);
+    signal cache_rdata      : std_logic_vector(DATA_W - 1 downto 0);
 
-    signal pack_macro_in   : std_logic_vector(DATA_W - 1 downto 0);
-    signal pack_macro_val  : std_logic;
-    signal super_bus       : super_inst_t;
-    signal super_ready     : std_logic;
-    signal pack_busy       : std_logic;
+    signal pack_macro_in    : std_logic_vector(DATA_W - 1 downto 0);
+    signal pack_macro_val   : std_logic;
+    signal fetch_req_d      : std_logic;
+    signal super_bus        : super_inst_t;
+    signal super_ready      : std_logic;
+    signal pack_busy        : std_logic;
 
-    signal cache_we_mux    : std_logic;
-    signal cache_addr_mux  : std_logic_vector(ADDR_W - 1 downto 0);
-    signal cache_wdata_mux : std_logic_vector(DATA_W - 1 downto 0);
+    signal cache_we_mux     : std_logic;
+    signal cache_addr_mux   : std_logic_vector(ADDR_W - 1 downto 0);
+    signal cache_wdata_mux  : std_logic_vector(DATA_W - 1 downto 0);
 begin
     cache_we_mux    <= ext_we when rst_n = '0' else core_cache_we;
     cache_addr_mux  <= ext_addr when rst_n = '0' else core_cache_addr;
@@ -55,14 +56,19 @@ begin
             rdata => cache_rdata
         );
 
+    -- unified_cache registers rdata on rising_edge(clk) from addr.
+    -- core_fetch_req is asserted in S_FETCH_*_WAIT, one cycle after addr is set.
+    -- Delaying fetch_req by 1 cycle aligns pack_macro_val with the valid rdata word.
     process (clk, rst_n)
     begin
         if rst_n = '0' then
+            fetch_req_d    <= '0';
             pack_macro_in  <= (others => '0');
             pack_macro_val <= '0';
         elsif rising_edge(clk) then
-            pack_macro_val <= core_fetch_req;
-            if core_fetch_req = '1' then
+            fetch_req_d    <= core_fetch_req;
+            pack_macro_val <= fetch_req_d;
+            if fetch_req_d = '1' then
                 pack_macro_in <= cache_rdata;
             end if;
         end if;
