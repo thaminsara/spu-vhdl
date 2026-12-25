@@ -14,7 +14,7 @@ architecture sim of tb_spu is
     signal ext_wdata    : std_logic_vector(DATA_W - 1 downto 0) := (others => '0');
     signal pc_out       : std_logic_vector(ADDR_W - 1 downto 0);
     signal shadow_busy  : std_logic;
-    signal shadow_depth : integer;
+    signal shadow_depth : natural;
     signal cond_met_out : std_logic;
     signal sat_count    : unsigned(DATA_W - 1 downto 0);
     signal halted_out   : std_logic;
