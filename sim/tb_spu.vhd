@@ -52,12 +52,12 @@ begin
     stim : process
         procedure write_word(addr_i : natural; word_i : std_logic_vector(DATA_W - 1 downto 0)) is
         begin
-            @(negedge clk);
+            wait until falling_edge(clk);
             ext_we    <= '1';
             ext_addr  <= std_logic_vector(to_unsigned(addr_i, ADDR_W));
             ext_wdata <= word_i;
-            @(posedge clk);
-            @(negedge clk);
+            wait until rising_edge(clk);
+            wait until falling_edge(clk);
             ext_we <= '0';
         end procedure;
     begin
@@ -80,7 +80,7 @@ begin
 
         rst_n <= '0';
         wait for 3 * CLK_PERIOD;
-        @(negedge clk);
+        wait until falling_edge(clk);
         rst_n <= '1';
 
         for i in 1 to 120 loop
