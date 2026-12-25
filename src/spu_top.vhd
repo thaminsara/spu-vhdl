@@ -12,7 +12,7 @@ entity spu_top is
         ext_wdata    : in  std_logic_vector(DATA_W - 1 downto 0);
         pc_out       : out std_logic_vector(ADDR_W - 1 downto 0);
         shadow_busy  : out std_logic;
-        shadow_depth : out natural;
+        shadow_depth : out std_logic_vector(3 downto 0);
         cond_met_out : out std_logic;
         sat_count    : out unsigned(DATA_W - 1 downto 0);
         halted_out   : out std_logic;
