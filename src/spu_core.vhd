@@ -58,7 +58,7 @@ architecture rtl of spu_core is
 
     -- Nested shadow stack: preserves main super-instructions across branches
     signal shadow_stack : shadow_stack_t;
-    signal shadow_sp    : integer range 0 to SHADOW_DEPTH := 0;
+    signal shadow_sp    : integer range 0 to work.spu_pkg.SHADOW_DEPTH := 0;
 
     -- Saturation counter for fixed-point simulation telemetry
     signal sat_cnt : unsigned(DATA_W - 1 downto 0) := (others => '0');
@@ -348,7 +348,7 @@ begin
                         met := cond_is_met(active_inst.cond_mode, check_val, active_inst.imm);
 
                         if br_taken then
-                            if shadow_sp < SHADOW_DEPTH then
+                            if shadow_sp < work.spu_pkg.SHADOW_DEPTH then
                                 shadow_stack(shadow_sp).inst <= active_inst;
                                 shadow_stack(shadow_sp).pc   <= pc + 2;
                                 shadow_sp                    <= shadow_sp + 1;
@@ -398,7 +398,7 @@ begin
                         met := cond_is_met(active_inst.cond_mode, check_val, active_inst.imm);
 
                         if br_taken_lat = '1' then
-                            if shadow_sp < SHADOW_DEPTH then
+                            if shadow_sp < work.spu_pkg.SHADOW_DEPTH then
                                 shadow_stack(shadow_sp).inst <= active_inst;
                                 shadow_stack(shadow_sp).pc   <= pc + 2;
                                 shadow_sp                    <= shadow_sp + 1;
@@ -441,7 +441,7 @@ begin
                     else
                         met := cond_is_met(active_inst.cond_mode, regs(cond_rd_lat), active_inst.imm);
                         if br_taken_lat = '1' then
-                            if shadow_sp < SHADOW_DEPTH then
+                            if shadow_sp < work.spu_pkg.SHADOW_DEPTH then
                                 shadow_stack(shadow_sp).inst <= active_inst;
                                 shadow_stack(shadow_sp).pc   <= pc + 2;
                                 shadow_sp                    <= shadow_sp + 1;
@@ -475,7 +475,7 @@ begin
                 when S_STORE_REQ =>
                     met := cond_is_met(active_inst.cond_mode, regs(cond_rd_lat), active_inst.imm);
                     if br_taken_lat = '1' then
-                        if shadow_sp < SHADOW_DEPTH then
+                        if shadow_sp < work.spu_pkg.SHADOW_DEPTH then
                             shadow_stack(shadow_sp).inst <= active_inst;
                             shadow_stack(shadow_sp).pc   <= pc + 2;
                             shadow_sp                    <= shadow_sp + 1;
