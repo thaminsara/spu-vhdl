@@ -7,14 +7,12 @@ entity spu_top is
     port (
         clk          : in  std_logic;
         rst_n        : in  std_logic;
-        -- External load port for unified cache
         ext_we       : in  std_logic;
         ext_addr     : in  std_logic_vector(ADDR_W - 1 downto 0);
         ext_wdata    : in  std_logic_vector(DATA_W - 1 downto 0);
-        -- Observability
         pc_out       : out std_logic_vector(ADDR_W - 1 downto 0);
         shadow_busy  : out std_logic;
-        shadow_depth : out integer range 0 to SHADOW_DEPTH;
+        shadow_depth : out integer;
         cond_met_out : out std_logic;
         sat_count    : out unsigned(DATA_W - 1 downto 0);
         halted_out   : out std_logic;
@@ -27,45 +25,59 @@ entity spu_top is
 end entity spu_top;
 
 architecture rtl of spu_top is
-    signal core_fetch_req : std_logic;
-    signal core_flush     : std_logic;
-    signal core_we        : std_logic;
-    signal core_addr      : std_logic_vector(ADDR_W - 1 downto 0);
-    signal core_wdata     : std_logic_vector(DATA_W - 1 downto 0);
-    signal cache_rdata    : std_logic_vector(DATA_W - 1 downto 0);
+    signal core_fetch_req  : std_logic;
+    signal core_pack_flush : std_logic;
+    signal core_cache_we   : std_logic;
+    signal core_cache_addr : std_logic_vector(ADDR_W - 1 downto 0);
+    signal core_cache_wdata: std_logic_vector(DATA_W - 1 downto 0);
+    signal cache_rdata     : std_logic_vector(DATA_W - 1 downto 0);
 
-    signal mux_we         : std_logic;
-    signal mux_addr       : std_logic_vector(ADDR_W - 1 downto 0);
-    signal mux_wdata      : std_logic_vector(DATA_W - 1 downto 0);
+    signal pack_macro_in   : std_logic_vector(DATA_W - 1 downto 0);
+    signal pack_macro_val  : std_logic;
+    signal super_bus       : super_inst_t;
+    signal super_ready     : std_logic;
+    signal pack_busy       : std_logic;
 
-    signal super_bus      : super_inst_t;
-    signal super_ready    : std_logic;
-    signal macro_valid    : std_logic;
+    signal cache_we_mux    : std_logic;
+    signal cache_addr_mux  : std_logic_vector(ADDR_W - 1 downto 0);
+    signal cache_wdata_mux : std_logic_vector(DATA_W - 1 downto 0);
 begin
-    mux_we    <= ext_we    when ext_we = '1' else core_we;
-    mux_addr  <= ext_addr  when ext_we = '1' else core_addr;
-    mux_wdata <= ext_wdata when ext_we = '1' else core_wdata;
+    cache_we_mux    <= ext_we when rst_n = '0' else core_cache_we;
+    cache_addr_mux  <= ext_addr when rst_n = '0' else core_cache_addr;
+    cache_wdata_mux <= ext_wdata when rst_n = '0' else core_cache_wdata;
 
     u_cache : entity work.unified_cache
         port map (
             clk   => clk,
-            we    => mux_we,
-            addr  => mux_addr,
-            wdata => mux_wdata,
+            we    => cache_we_mux,
+            addr  => cache_addr_mux,
+            wdata => cache_wdata_mux,
             rdata => cache_rdata
         );
 
-    macro_valid <= core_fetch_req and (not ext_we);
+    process (clk, rst_n)
+    begin
+        if rst_n = '0' then
+            pack_macro_in  <= (others => '0');
+            pack_macro_val <= '0';
+        elsif rising_edge(clk) then
+            pack_macro_val <= core_fetch_req;
+            if core_fetch_req = '1' then
+                pack_macro_in <= cache_rdata;
+            end if;
+        end if;
+    end process;
 
     u_packager : entity work.instruction_packager
         port map (
             clk         => clk,
             rst_n       => rst_n,
-            flush       => core_flush,
-            macro_in    => cache_rdata,
-            macro_valid => macro_valid,
+            flush       => core_pack_flush,
+            macro_in    => pack_macro_in,
+            macro_valid => pack_macro_val,
             super_out   => super_bus,
-            super_ready => super_ready
+            super_ready => super_ready,
+            pack_busy   => pack_busy
         );
 
     u_core : entity work.spu_core
@@ -76,10 +88,10 @@ begin
             super_ready  => super_ready,
             cache_rdata  => cache_rdata,
             fetch_req    => core_fetch_req,
-            pack_flush   => core_flush,
-            cache_we     => core_we,
-            cache_addr   => core_addr,
-            cache_wdata  => core_wdata,
+            pack_flush   => core_pack_flush,
+            cache_we     => core_cache_we,
+            cache_addr   => core_cache_addr,
+            cache_wdata  => core_cache_wdata,
             pc_out       => pc_out,
             shadow_busy  => shadow_busy,
             shadow_depth => shadow_depth,
