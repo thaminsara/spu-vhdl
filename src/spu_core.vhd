@@ -19,7 +19,7 @@ entity spu_core is
         -- Status & debug outputs
         pc_out       : out std_logic_vector(ADDR_W - 1 downto 0);
         shadow_busy  : out std_logic;
-        shadow_depth : out natural;
+        shadow_depth : out std_logic_vector(3 downto 0);
         cond_met_out : out std_logic;
         sat_count    : out unsigned(DATA_W - 1 downto 0);
         halted_out   : out std_logic;
@@ -93,7 +93,7 @@ architecture rtl of spu_core is
 begin
     pc_out       <= std_logic_vector(pc);
     shadow_busy  <= '1' when shadow_sp > 0 else '0';
-    shadow_depth <= shadow_sp;
+    shadow_depth <= std_logic_vector(to_unsigned(shadow_sp, 4));
     sat_count    <= sat_cnt;
     halted_out   <= '1' when state = S_HALTED else '0';
     reg0_out     <= regs(0);
